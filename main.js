@@ -20,6 +20,33 @@ function saveWindowState(bounds, isPinned, opacity) {
   } catch (_) { /* ignore */ }
 }
 
+function getSafeBounds(savedBounds, defaultWidth, defaultHeight) {
+  const width = savedBounds?.width || defaultWidth;
+  const height = savedBounds?.height || defaultHeight;
+
+  if (savedBounds && typeof savedBounds.x === 'number' && typeof savedBounds.y === 'number') {
+    const visibleOnDisplay = screen.getAllDisplays().some((display) => {
+      const wa = display.workArea;
+      const overlapX = Math.min(savedBounds.x + width, wa.x + wa.width) - Math.max(savedBounds.x, wa.x);
+      const overlapY = Math.min(savedBounds.y + height, wa.y + wa.height) - Math.max(savedBounds.y, wa.y);
+      return overlapX >= 80 && overlapY >= 80;
+    });
+    if (visibleOnDisplay) {
+      return { x: savedBounds.x, y: savedBounds.y, width, height };
+    }
+  }
+
+  const primary = screen.getPrimaryDisplay().workArea;
+  const clampedWidth = Math.min(width, primary.width - 32);
+  const clampedHeight = Math.min(height, primary.height - 32);
+  return {
+    x: primary.x + primary.width - clampedWidth - 24,
+    y: primary.y + Math.max(24, Math.round((primary.height - clampedHeight) / 2)),
+    width: clampedWidth,
+    height: clampedHeight,
+  };
+}
+
 // ── App variables ──────────────────────────────────────────────────────
 let mainWindow = null;
 let tray = null;
@@ -29,12 +56,14 @@ function createWindow() {
   const saved = loadWindowState();
   const defaultWidth = 380;
   const defaultHeight = 560;
+  const bounds = getSafeBounds(saved?.bounds, defaultWidth, defaultHeight);
 
   mainWindow = new BrowserWindow({
-    width: saved?.bounds?.width || defaultWidth,
-    height: saved?.bounds?.height || defaultHeight,
-    x: saved?.bounds?.x,
-    y: saved?.bounds?.y,
+    width: bounds.width,
+    height: bounds.height,
+    x: bounds.x,
+    y: bounds.y,
+    show: false,
     frame: false,
     transparent: true,
     alwaysOnTop: saved?.isPinned ?? true,
@@ -57,6 +86,13 @@ function createWindow() {
   if (saved?.opacity != null) {
     mainWindow.setOpacity(saved.opacity);
   }
+
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
 
   mainWindow.loadFile('index.html');
 
@@ -135,10 +171,22 @@ ipcMain.handle('window:setOpacity', (_e, value) => {
 ipcMain.handle('window:getOpacity', () => mainWindow.getOpacity());
 
 // ── App lifecycle ──────────────────────────────────────────────────────
-app.whenReady().then(() => {
-  createWindow();
-  createTray();
-});
+if (!app.requestSingleInstanceLock()) {
+  app.isQuitting = true;
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+
+  app.whenReady().then(() => {
+    createWindow();
+    createTray();
+  });
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
